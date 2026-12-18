@@ -46,6 +46,20 @@
                 "weight": 1
               },
               "min": 90
+            },
+            {
+              "id": "usage",
+              "type": "block",
+              "content": {
+                "mod": "br-usage",
+                "props": {
+                  "allotment": 400
+                }
+              },
+              "size": {
+                "px": 118
+              },
+              "min": 100
             }
           ]
         },

@@ -57,6 +57,9 @@ function look(ticket, tabs, t) {
   return { label: `Resolved ${ticket.resolved}`.trim(), color: green, border: tint(green, "59"), fill: tint(green, "14"), text: t.muted, resolved: true };
 }
 
+// One dead readTextFile({on}) can hang for minutes; outlast a slow legit load, lose the latch.
+const LOAD_MS = 30 * 1000;
+
 export default class Wayfinder extends View {
   init(_props, cx) {
     if (props()?.picker) {
@@ -91,9 +94,10 @@ export default class Wayfinder extends View {
         const repo = this.repo;
         // No remote folder-watch API, so a remote repo polls instead; no active space is rare
         // (space just closed) and also falls back to a short poll rather than spinning.
-        if (!repo) await new Promise(r => setTimeout(r, 5000));
-        else if (repo.machine) await new Promise(r => setTimeout(r, 30000));
-        else await watchFolder(repo.root);
+        if (!repo) await cx.sleep(5000);
+        else if (repo.machine) await cx.sleep(30000);
+        // A rejected watch (too many dirs) falls back to polling instead of killing the loop.
+        else await watchFolder(repo.root).catch(() => cx.sleep(30000));
         await this.reload(cx);
       }
     });
@@ -101,44 +105,64 @@ export default class Wayfinder extends View {
 
   // Loads the picker's project list and refreshes the shared cache; called on a cold
   // cache and by the refresh button. Keeps whatever's already shown while it runs.
+  // Same deadline as reload(): a dead remote must not pin pickerRefreshing.
   async fetchMaps(cx) {
+    const gen = this.fetchGen = (this.fetchGen | 0) + 1;
+    const live = () => this.fetchGen === gen;
     this.pickerRefreshing = true;
     cx.notify();
     try {
       if (!this.pickerRoot) throw new Error("No active space");
-      const [active, completed] = await Promise.all([
+      const list = Promise.all([
         listMaps(this.pickerRoot, this.pickerMachine),
         listCompletedMaps(this.pickerRoot, this.pickerMachine),
-      ]);
-      this.pickerMaps = active;
-      this.pickerCompletedMaps = completed;
-      this.pickerError = null;
-      setShared(repoKey("wayfinder.mapsCache", { root: this.pickerRoot, machine: this.pickerMachine }), { active, completed });
+      ]).then(([active, completed]) => {
+        if (!live()) return;
+        this.pickerMaps = active;
+        this.pickerCompletedMaps = completed;
+        this.pickerError = null;
+        setShared(repoKey("wayfinder.mapsCache", { root: this.pickerRoot, machine: this.pickerMachine }), { active, completed });
+        cx.notify();
+      });
+      list.catch(() => {});
+      const timedOut = await Promise.race([list.then(() => false), cx.sleep(LOAD_MS).then(() => true)]);
+      if (timedOut && live()) this.pickerError = "Still loading — the machine may be unreachable.";
     } catch (e) {
-      if (!this.pickerMaps) this.pickerError = String(e);
+      if (!this.pickerMaps && live()) this.pickerError = String(e);
     }
+    if (!live()) return;
     this.pickerLoading = false;
     this.pickerRefreshing = false;
     cx.notify();
   }
 
+  // readTextFile `{on}` has no timeout: one dead remote would hang the watch loop
+  // and pin switching forever. Late writes from a superseded load are discarded.
   async reload(cx) {
-    try {
+    const gen = this.reloadGen = (this.reloadGen | 0) + 1;
+    const live = () => this.reloadGen === gen;
+    const load = async () => {
       const repo = this.repo = activeRepo();
-      if (!repo) {
-        this.maps = []; this.map = null; this.tickets = []; this.error = null;
-        this.graphKey = null; cx.notify(); return;
-      }
-      this.maps = await listMaps(repo.root, repo.machine);
-      const want = shared(repoKey("wayfinder.map", repo)), prev = this.map?.file;
-      this.map = this.maps.find(m => m.name === want) ?? this.maps[0] ?? null;
+      const want = repo ? shared(repoKey("wayfinder.map", repo)) : null;
+      const prev = this.map?.file;
+      const maps = repo ? await listMaps(repo.root, repo.machine) : [];
+      const map = repo ? (maps.find(m => m.name === want) ?? maps[0] ?? null) : null;
+      const tickets = map ? (await loadTickets(map)).filter(t => t.state !== "out-of-scope") : [];
+      if (!live()) return;
+      this.maps = maps; this.map = map; this.tickets = tickets;
       if (this.map?.file !== prev) this.view = { x: 0, y: 0, z: 1 };
-      this.tickets = this.map ? (await loadTickets(this.map)).filter(t => t.state !== "out-of-scope") : [];
-      this.error = null;
+      this.error = null; this.graphKey = null;
+      cx.notify();
+    };
+    try {
+      const done = load().then(() => false);
+      // A rejection after the deadline surfaced: the loop's next reload retries it.
+      done.catch(() => {});
+      if (await Promise.race([done, cx.sleep(LOAD_MS).then(() => true)])
+        && live()) this.error = "Still loading — the machine may be unreachable. Showing the last data.";
     } catch (e) {
-      this.error = /\brg\b/.test(String(e)) ? "Install ripgrep: brew install ripgrep" : String(e);
+      if (live()) this.error = /\brg\b/.test(String(e)) ? "Install ripgrep: brew install ripgrep" : String(e);
     }
-    this.graphKey = null;
     cx.notify();
   }
 
@@ -168,7 +192,7 @@ export default class Wayfinder extends View {
     const mapChanged = !repoChanged && this.map && want !== this.map.name && this.maps?.some(m => m.name === want);
     if ((repoChanged || mapChanged) && !this.switching) {
       this.switching = true;
-      cx.spawn(async (cx) => { this.selected = null; await this.reload(cx); this.switching = false; });
+      cx.spawn(async (cx) => { try { this.selected = null; await this.reload(cx); } finally { this.switching = false; } });
     }
     const tickets = this.wayfinderOnly ? this.tickets.filter(x => x.tagged) : this.tickets;
     if (this.map && !this.error) this.ensureGraph(cx, t, tickets);

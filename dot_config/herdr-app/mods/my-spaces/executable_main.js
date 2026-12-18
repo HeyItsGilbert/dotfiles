@@ -22,6 +22,9 @@ function find(node, id) {
 // The sidebar's rail goes by its width, not a flag: dragging its edge narrows it too.
 const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
 
+// hc has no timeout; 60s outlasts a bastion handshake without letting a dead host latch busy.
+const RECONNECT_MS = 60 * 1000;
+
 // New space: ask where to start first (fzf-style); the default row keeps Herdr's behavior.
 const askSpace = (machine) => openOverlay({ mod: "dir-prompt", kind: "dialog", width: 520, height: 440, props: {
   title: `New space${machine ? ` on ${machine}` : ""}`, ok: "Create space",
@@ -203,10 +206,22 @@ export default class Spaces extends View {
     const name = machine.name;
     if (this.reconnecting[name]?.busy) return;
     const state = this.reconnecting[name] ??= { machine, removed: false };
+    const gen = state.gen = (state.gen | 0) + 1;
+    const live = () => this.reconnecting[name] === state && state.gen === gen;
+    const save = () => localStorage.setItem("machines.reconnecting", JSON.stringify(this.reconnecting));
     state.busy = true;
     state.error = null;
-    localStorage.setItem("machines.reconnecting", JSON.stringify(this.reconnecting));
+    save();
     cx.notify();
+    // Unlatch at the deadline; a late landing still wins via live().
+    cx.timer.after(RECONNECT_MS, (c) => {
+      if (!live() || !state.busy) return;
+      state.busy = false;
+      state.error = "still connecting — click to retry";
+      save();
+      c.notify();
+    });
+    let won = false;
     cx.spawn(async cx => {
       try {
         const ask = async args => {
@@ -220,7 +235,7 @@ export default class Spaces extends View {
         if (!state.removed) {
           await ask(["machine", "rm", name]);
           state.removed = true;
-          localStorage.setItem("machines.reconnecting", JSON.stringify(this.reconnecting));
+          save();
         }
         const args = ["machine", "add"];
         if (machine.via) args.push("--via", machine.target);
@@ -229,14 +244,16 @@ export default class Spaces extends View {
         if (machine.session) args.push("--session", machine.session);
         if (machine.temporary) args.push("--temp");
         await ask(args);
+        if (!live()) return;
         this.folded.delete(name);
         localStorage.setItem("machines.folded", JSON.stringify([...this.folded]));
         delete this.reconnecting[name];
+        won = true;
       } catch (e) {
-        state.error = String(e.message ?? e);
-        state.busy = false;
+        if (live()) { state.error = String(e.message ?? e); state.busy = false; }
       }
-      localStorage.setItem("machines.reconnecting", JSON.stringify(this.reconnecting));
+      if (!live() && !won) return;
+      save();
       this.refreshMachines(cx);
       cx.notify();
     });

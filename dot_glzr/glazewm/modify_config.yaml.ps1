@@ -22,7 +22,7 @@
 $basePath = Join-Path $env:USERPROFILE '.glzr/glazewm/config-base.yaml'
 $workPath = Join-Path $env:USERPROFILE '.glzr/glazewm/config-work.yaml'
 
-$result = Get-Content $basePath -Raw
+$result = (Get-Content $basePath -Raw) -replace "`r`n", "`n"
 
 if (Test-Path $workPath) {
     $workContent = Get-Content $workPath -Raw

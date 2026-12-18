@@ -134,8 +134,8 @@ export default class Agents extends View {
     if (typeof this.show.children !== "boolean") this.show.children = true;
     if (typeof this.show.tasks !== "boolean") this.show.tasks = true;
     this.observer = new ObserverReader(readTextFile, terminals);
-    cx.spawn(async (cx) => { if (await this.observer.poll()) cx.notify(); });
-    cx.timer.every(POLL_MS, async (cx) => { if (await this.observer.poll()) cx.notify(); });
+    cx.spawn(async (cx) => { if (await this.observer.poll((ms) => cx.sleep(ms))) cx.notify(); });
+    cx.timer.every(POLL_MS, async (cx) => { if (await this.observer.poll((ms) => cx.sleep(ms))) cx.notify(); });
     // Each agent's last state and when it changed (ms), kept across restarts.
     this.changed = JSON.parse(localStorage.getItem("changed") ?? "{}");
     this.pins = JSON.parse(localStorage.getItem("pins") ?? "[]");

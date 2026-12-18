@@ -1,6 +1,9 @@
 // Pure snapshot boundaries; the view supplies Herdr's machine-aware file reader.
 export const POLL_MS = 1500;
 export const STALE_MS = 35000;
+// readTextFile has no timeout: a hung read races READ_MS, then waits out RETRY_MS.
+export const READ_MS = 10000;
+export const RETRY_MS = 30000;
 const CHILD_STATUSES = new Set(["running", "completed", "failed", "aborted", "idle"]);
 const TODO_STATUSES = new Set(["pending", "in_progress", "completed", "blocked", "abandoned"]);
 const object = (value) => value !== null && typeof value === "object" && !Array.isArray(value);
@@ -133,7 +136,8 @@ export class ObserverReader {
     return this.entries.get(address) ?? { snapshot: null, visibleSnapshot: null, state: "unavailable" };
   }
 
-  async poll() {
+  // sleep(ms) resolves after ms; without it a hung read latches inFlight.
+  async poll(sleep) {
     // Even a slow remote read must not freeze freshness or label invalidation.
     if (this.inFlight) return this.sync();
     this.inFlight = true;
@@ -142,16 +146,25 @@ export class ObserverReader {
       changed = this.sync();
       for (const [address, entry] of [...this.entries]) {
         if (!entry.source.live) continue;
+        if (entry.nextTry && this.clock() < entry.nextTry) continue;
         let snapshot = null;
+        let timedOut = false;
         try {
-          const raw = await this.readFile(entry.source.path, { on: entry.source.on });
+          const read = this.readFile(entry.source.path, { on: entry.source.on });
+          const raw = await (sleep
+            ? Promise.race([read, sleep(READ_MS).then(() => { timedOut = true; throw new Error("observer read timed out"); })])
+            : read);
           snapshot = typeof raw === "string" ? parseSnapshot(raw, entry.source.terminalId) : null;
+          entry.nextTry = 0;
         } catch {
           // Missing files and unreachable machines are observation failures only.
+          entry.nextTry = this.clock() + RETRY_MS;
         }
         changed = this.sync() || changed;
         // A label/session publisher may change while a remote read is pending.
         if (this.entries.get(address) !== entry) continue;
+        // A hung read keeps the last snapshot (sync ages it to "stale"); an absent file clears it.
+        if (timedOut && entry.snapshot) continue;
         const before = fingerprint(entry);
         entry.snapshot = snapshot;
         entry.visibleSnapshot = visibleSnapshot(entry, snapshot);
