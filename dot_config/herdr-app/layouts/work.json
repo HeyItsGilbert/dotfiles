@@ -1,8 +1,8 @@
 {
   "id": "root",
   "cloned_from": {
-    "name": "main",
-    "version": "0.1.12"
+    "name": "main-ci",
+    "version": "0.1.21"
   },
   "type": "row",
   "children": [
