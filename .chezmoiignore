@@ -49,3 +49,11 @@ AppData/Roaming/herdr/config.toml
 .config/herdr-app/mods/epic-board
 .config/herdr-app/layouts/epic-board.json
 .config/herdr-app/layouts/epic-board.svg
+
+# One personal layout per machine. work needs the local-only morning and br-usage mods,
+# so it only goes to work machines (Tesla email); home goes everywhere else.
+{{- if hasSuffix "@tesla.com" .email }}
+.config/herdr-app/layouts/home.json
+{{- else }}
+.config/herdr-app/layouts/work.json
+{{- end }}
