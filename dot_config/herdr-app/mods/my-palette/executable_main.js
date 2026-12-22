@@ -73,8 +73,8 @@ const HIDDEN = new Set([
   "app.palette", "app.hide", "app.hide_others", "app.show_all", "app.theme", "app.settings",
 ]);
 
-// Layouts never offered here. win98: Herdr reinstalls it on every start (see layout-next).
-// main ("Herdr"): palette only; ctrl-shift-l still cycles to it.
+// Layouts never offered here; keep in step with layout-next's SKIPPED.
+// Herdr reinstalls shipped layouts on every start, so deleting them doesn't stick.
 const SKIPPED_LAYOUTS = new Set(["win98", "main"]);
 
 function titleOf(name) {
