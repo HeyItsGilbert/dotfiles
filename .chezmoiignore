@@ -45,3 +45,7 @@ AppData/Roaming/herdr/config.toml
 # sync to this public repo. wayfinder used to be here: its work-specific values now live
 # in wayfinder.json at the tracker repo's root, so the mod itself syncs clean.
 .config/herdr-app/mods/morning
+# Epic board: coworker photos, Jira usernames and VMWA keys. Local-only, never public.
+.config/herdr-app/mods/epic-board
+.config/herdr-app/layouts/epic-board.json
+.config/herdr-app/layouts/epic-board.svg
