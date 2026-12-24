@@ -57,3 +57,6 @@ AppData/Roaming/herdr/config.toml
 {{- else }}
 .config/herdr-app/layouts/work.json
 {{- end }}
+
+# Names this person's machines, vaults and folders; the mod runs without it, just with no maps.
+.config/herdr-app/mods/wayfinder-board/config.json

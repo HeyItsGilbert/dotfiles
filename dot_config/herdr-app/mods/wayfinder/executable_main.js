@@ -1,7 +1,7 @@
 import { View, div, image, svg } from "gpui-kit";
 import { h_flex, v_flex, TextView } from "gpui-base";
-import { agents, spaces, panes, focused, run, theme, props, shared, setShared, openOverlay, closeOverlay, watchFolder, exec } from "herdr";
-import { AFK, listMaps, listCompletedMaps, loadTickets, layoutGraph, wrap, launchPrompt, launchAgent } from "./data.js";
+import { agents, spaces, panes, run, theme, props, shared, setShared, openOverlay, closeOverlay, watchFolder } from "herdr";
+import { AFK, listMaps, listCompletedMaps, loadTickets, layoutGraph, wrap, launchPrompt, launchAgent, openExternal } from "./data.js";
 
 const ZOOM_MIN = 0.3, ZOOM_MAX = 2.5;
 
@@ -42,10 +42,12 @@ function tabsByName() {
 function look(ticket, tabs, t) {
   const tab = tabs.get(ticket.state === "claimed" ? ticket.claimedBy : ticket.name);
   const live = ticket.state === "claimed" || (ticket.state === "frontier" && tab);
-  if (ticket.state === "claimed" && !tab) return { label: "Stale claim", border: t.blocked, fill: "#00000000", text: t.foreground, dashed: true };
+  if (ticket.state === "claimed" && !tab) return { label: ticket.assignee ? `Claimed by ${ticket.assignee}, no session` : "Claimed, no session", border: t.blocked, fill: "#00000000", text: t.foreground, dashed: true };
   if (live) {
+    // No agent has reported yet (starting up), or it has exited.
+    if (!tab.status) return { label: "Session open", border: t.working, fill: tint(t.working, "2e"), text: t.foreground, tab };
     // A session that stopped working with its ticket unresolved is most likely waiting on a reply.
-    const status = tab.status ?? "idle", attention = status !== "working";
+    const status = tab.status, attention = status !== "working";
     const c = attention ? (status === "blocked" ? t.blocked : t.ansi6) : t[status];
     const label = attention ? `Needs you · ${status}` : ticket.state === "claimed" ? `In progress · ${status}` : "Starting";
     return { label, border: c, fill: tint(c, "2e"), text: t.foreground, tab, attention };
@@ -74,19 +76,13 @@ export default class Wayfinder extends View {
       cx.spawn((cx) => this.fetchMaps(cx));
       return;
     }
-    // First main-ci visit writes the id — append only, never create the key
-    // (welcome owns first-run), never remove it, never open the panel.
-    if (shared("layout") === "main-ci") {
-      const panels = shared("workspace.panels");
-      if (Array.isArray(panels) && !panels.includes("wayfinder"))
-        setShared("workspace.panels", [...panels, "wayfinder"]);
-    }
     this.focus = cx.focus_handle();
     this.tickets = [];
     this.selected = null;
-    this.wayfinderOnly = false;
+    this.wayfinderOnly = !!props()?.follow;
     this.size = { width: 368, height: 600 };
     this.view = { x: 0, y: 0, z: 1 };
+    if (props()?.follow) return;
     this.repo = activeRepo();
     cx.spawn(async (cx) => {
       await this.reload(cx);
@@ -166,6 +162,23 @@ export default class Wayfinder extends View {
     cx.notify();
   }
 
+  // With props.follow the wayfinder-board mod chooses and loads the map; this copy only draws it.
+  syncBoard() {
+    const open = shared("wayfinder-board.open"), picked = shared("wayfinder-board.selected");
+    if (open && open.rev !== this.boardRev) {
+      this.boardRev = open.rev;
+      const map = open.map && { ...open.map, file: open.map.id };
+      if (map?.id !== this.map?.id) { this.view = { x: 0, y: 0, z: 1 }; this.selected = null; }
+      this.maps = map ? [map] : [];
+      this.map = map;
+      this.tickets = (map?.tickets ?? []).filter(x => x.state !== "out-of-scope");
+    }
+    if (picked && picked.id === this.map?.id && picked.at !== this.pickedAt) {
+      this.pickedAt = picked.at;
+      this.selected = picked.ticket;
+    }
+  }
+
   // dot's render depends on the tickets and the edge color, so a theme switch redraws the edges too.
   ensureGraph(cx, t, tickets) {
     const key = `${this.map?.file}|${tickets.map(x => `${x.name}<${x.blockedBy.join(",")}`).join("|")}|${t.dim}`;
@@ -185,8 +198,10 @@ export default class Wayfinder extends View {
   render(cx) {
     const t = theme();
     if (props()?.picker) return this.renderPicker(t);
+    const follow = !!props()?.follow;
+    if (follow) this.syncBoard();
     // The active space changed repo, or the picker switched maps within this one: reload.
-    const repo = activeRepo();
+    const repo = follow ? null : activeRepo();
     const repoChanged = repo && (repo.root !== this.repo?.root || repo.machine !== this.repo?.machine);
     const want = repo ? shared(repoKey("wayfinder.map", repo)) : null;
     const mapChanged = !repoChanged && this.map && want !== this.map.name && this.maps?.some(m => m.name === want);
@@ -227,11 +242,12 @@ export default class Wayfinder extends View {
       .when(icon, el => el.child(svg(`mods/wayfinder/icons/${icon}.svg`).size(11).text_color(color))).child(text);
     return v_flex().flex_none().px(10).py(8).gap(4).border_b(1).border_color(t.border)
       .child(h_flex().gap(6).items_center()
-        .child(h_flex().id("map-picker").h(24).px(8).min_w(0).items_center().rounded(6).cursor_pointer()
+        .when(!!props()?.follow, el => el.child(div().px(8).min_w(0).truncate().text_size(12).font_semibold().child(this.map?.name ?? "No map")))
+        .when(!props()?.follow, el => el.child(h_flex().id("map-picker").h(24).px(8).min_w(0).items_center().rounded(6).cursor_pointer()
           .text_size(12).text_color(t.foreground).font_semibold().truncate().hover(s => s.bg(t.hover))
           .on_mouse_down("left", stop)
           .on_click(() => openOverlay({ mod: "wayfinder", props: { picker: true, root: this.repo?.root, machine: this.repo?.machine }, kind: "popup", width: 280, height: 420 }))
-          .child(`${this.map?.name ?? "No map"}${this.repo?.machine ? ` · ${this.repo.machine}` : ""}  ▾`))
+          .child(`${this.map?.name ?? "No map"}${this.repo?.machine ? ` · ${this.repo.machine}` : ""}  ▾`)))
         .child(div().flex_1())
         .child(h_flex().id("tag-filter").flex_none().h(20).px(7).gap(4).items_center().rounded(5).cursor_pointer()
           .text_size(11).bg(this.wayfinderOnly ? tint(t.accent, "26") : t.hover).text_color(this.wayfinderOnly ? t.accent : t.muted)
@@ -266,6 +282,7 @@ export default class Wayfinder extends View {
     const notice = (text) => div().p(16).text_size(12.5).text_color(t.muted).child(text);
     if (this.error) return notice(this.error);
     if (this.maps && !this.map) return notice("No active wayfinder maps");
+    if (this.map && !tickets.length) return notice(this.tickets.length ? "No tagged tickets. Choose “Tagged only” above to show every linked task." : "No tickets charted yet");
     if (this.graphError) return notice(this.graphError);
     const g = this.graph;
     if (!g) return notice("Loading…");
@@ -366,12 +383,14 @@ export default class Wayfinder extends View {
         .child(icon(name, fg, 11)).child(text);
     };
     const agent = l.tab && agents().find(a => a.tab === l.tab.id);
-    // One launcher, prompt shaped by the map's tracker (LAUNCH in data.js). A stale claim
-    // relaunches under the claim's tab name so the ticket reads live again.
-    const launch = (tabName) => {
-      const f = focused();
-      run("tab.new", { name: tabName, space: f?.space, folder: f?.cwd ?? undefined, argv: [launchAgent(this.map), launchPrompt(this.map, x)] });
-    };
+    // The board mod asks which space to use. A claim without a session relaunches under the
+    // claim's tab name so the ticket reads live again.
+    const launch = (tabName) => openOverlay({ mod: "wayfinder-board", kind: "dialog", width: 560, height: 520, props: { launch: {
+      title: x.name, jobs: [{ name: tabName, prompt: x.prompt ?? launchPrompt(this.map, x) }],
+      // A followed map leaves the program to the board's config.
+      agent: props()?.follow ? undefined : [launchAgent(this.map)],
+      place: this.map.place ?? { label: this.map.root.split(/[\\/]/).pop(), root: this.map.root, machine: this.map.machine ?? "" },
+    } } });
     const start = () => launch(x.name);
     const restart = () => launch(x.claimedBy || x.name);
     const markdown = (id, name, title, text) => v_flex().gap(5)
@@ -428,8 +447,8 @@ export default class Wayfinder extends View {
         .when(x.state === "frontier" && !l.tab, el => el.child(action("start", "start", "Start", true, start)))
         .when(l.dashed, el => el.child(action("restart", "start", "Restart", true, restart)))
         .when(agent, el => el.child(action("go", "session", "Go to session", true, () => run("agent.focus", { terminal: agent.address }))))
-        .when(!!x.file, el => el.child(action("obsidian", "open", "Open in Obsidian", false, () => exec("open", [`obsidian://open?path=${encodeURIComponent(x.file)}`]))))
-        .when(!x.file && !!x.url, el => el.child(action("issue", "open", "Open issue", false, () => exec("open", [x.url])))));
+        .when(!!x.file, el => el.child(action("obsidian", "open", "Open in Obsidian", false, () => openExternal(`obsidian://open?path=${encodeURIComponent(x.file)}`))))
+        .when(!x.file && !!x.url, el => el.child(action("issue", "open", "Open issue", false, () => openExternal(x.url)))));
   }
 
   renderPicker(t) {

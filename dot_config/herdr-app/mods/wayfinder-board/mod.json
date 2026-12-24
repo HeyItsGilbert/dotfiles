@@ -1,0 +1,9 @@
+{
+  "title": "Wayfinder board",
+  "place": "none",
+  "overlay": { "kind": "dialog", "width": 560, "height": 520 },
+  "palette": [
+    { "title": "Wayfinder board", "command": "layout.switch", "args": { "name": "wayfinder" }, "words": "maps tickets" },
+    { "title": "Chart a new wayfinder map", "command": "mod.open", "args": { "name": "wayfinder-board" }, "words": "wayfinder new" }
+  ]
+}

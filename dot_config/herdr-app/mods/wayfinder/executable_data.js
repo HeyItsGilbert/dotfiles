@@ -1,4 +1,4 @@
-import { exec, home, appHome, readTextFile } from "herdr";
+import { exec, home, appHome, readTextFile, window } from "herdr";
 import * as fs from "fs/promises";
 
 // Maps and tickets live wherever the caller's repo's issue tracker keeps them; every entry
@@ -11,17 +11,22 @@ export const CLOSED = new Set(["resolved", "out-of-scope"]);
 // Only research is driven by the agent alone; a task can be either, so it is drawn as HITL.
 export const AFK = new Set(["research"]);
 
-// Machine- and tracker-specific values (a Jira project + its bridge script, the `mtn` CLI's
-// full path, the harness Start launches) live in a `wayfinder.json` at the tracker repo's root,
-// read by detectTracker() and carried on every map as `map.cfg`. Nothing here hardcodes them.
-// A version-managed `mtn` shim may not resolve in herdr's exec PATH, so `mtn` in the repo's
-// wayfinder.json can name its full path (local machine only; remote machines resolve `mtn`
-// from that machine's PATH).
-const mtnPath = (machine, cfg) => machine ? "mtn" : String(expandHome(cfg?.mtn) ?? "mtn");
+// Machine- and tracker-specific values (a Jira project + its bridge script, the harness Start
+// launches) live in a `wayfinder.json` at the tracker repo's root, read by detectTracker() and
+// carried on every map as `map.cfg`. Nothing here hardcodes them.
 
-const unquote = (v) => v.replace(/^(["'])(.*)\1$/, "$2");
+/** Opens a URL with the system's handler for it (a browser, Obsidian). */
+export function openExternal(url) {
+  const platform = window()?.platform;
+  return platform === "windows" ? exec("rundll32", ["url.dll,FileProtocolHandler", url])
+    : exec(platform === "macos" ? "open" : "xdg-open", [url]);
+}
+
+const unquote = (v) => /^'.*'$/.test(v) ? v.slice(1, -1).replace(/''/g, "'") : v.replace(/^"(.*)"$/, "$1");
 const str = (v) => (Array.isArray(v) ? v[0] ?? "" : v ?? "");
-const link = (v) => v.match(/^\[\[([^\]|#]+)/)?.[1].trim() ?? null;
+/** "[[projects/Feature|alias]]" → "Feature". */
+const link = (v) => v.match(/\[\[([^\]|#]+)/)?.[1].trim().split("/").pop() ?? null;
+const links = (v) => (Array.isArray(v) ? v : v ? [v] : []).map(link).filter(Boolean);
 
 /** Ticket types are spelled three ways across trackers — bare (`research`), the skill's colon
  *  form (`wayfinder:research`), and Jira-style hyphen labels (`wayfinder-research`). Same type;
@@ -41,20 +46,21 @@ function normStatus(v) {
 }
 
 /** The YAML subset the note templates write: scalars, `[]`, `[a, b]` and indented `- item` lists. */
-function parseFrontmatter(text) {
+function parseFrontmatter(raw) {
+  const text = raw.replace(/\r\n/g, "\n");
   const m = text.match(/^---\n([\s\S]*?)\n---\n?/);
   if (!m) return { props: null, body: text };
   const props = {};
   let list = null;
   for (const line of m[1].split("\n")) {
-    const item = line.match(/^\s+-\s*(.*)$/);
+    const item = line.match(/^\s*-\s+(.*)$/);
     if (item && list) { list.push(unquote(item[1].trim())); continue; }
     const kv = line.match(/^([\w-]+):\s*(.*)$/);
     if (!kv) continue;
     const v = kv[2].trim();
     // An empty value may open a list; a scalar left empty reads as an empty list too.
     if (v === "") props[kv[1]] = list = [];
-    else if (/^\[.*\]$/.test(v)) { props[kv[1]] = v.slice(1, -1).split(",").map(s => unquote(s.trim())).filter(Boolean); list = null; }
+    else if (/^\[(?!\[).*\]$/.test(v)) { props[kv[1]] = v.slice(1, -1).split(",").map(s => unquote(s.trim())).filter(Boolean); list = null; }
     else { props[kv[1]] = unquote(v); list = null; }
   }
   return { props, body: text.slice(m[0].length) };
@@ -63,7 +69,7 @@ function parseFrontmatter(text) {
 const section = (body, name) =>
   body.match(new RegExp(`^## ${name}[^\\n]*\\n([\\s\\S]*?)(?=^## |(?![\\s\\S]))`, "m"))?.[1].trim() ?? "";
 
-const lines = (r) => r.stdout.split("\n").filter(Boolean);
+const lines = (r) => r.stdout.split(/\r?\n/).filter(Boolean);
 const json = (r) => JSON.parse(r.stdout || "null");
 
 /**
@@ -93,14 +99,15 @@ function finalize(tickets) {
   return tickets.sort((a, b) => (a.n || 0) - (b.n || 0));
 }
 
-/** Lists a directory's entries, cross-machine. `fs.readdir` only ever reaches this machine,
- *  and `readTextFile`'s `on` has no directory-listing equivalent, so a remote root asks that
- *  machine's own shell instead. Assumes POSIX there (every core Herdr can `hc run` into is a
- *  real machine's shell, not a watched folder) — fine for the dev boxes/VMs this targets. */
+/** Lists a directory's entries, cross-machine. `fs.readdir` reaches only this machine's home
+ *  folder, so anything else (another drive, a remote root) asks that machine's shell. Remote
+ *  machines are assumed POSIX. */
 async function listDir(dir, machine) {
-  if (!machine) return fs.readdir(dir).catch(() => []);
-  const r = await exec("ls", ["-1A", dir], { on: machine }).catch(() => null);
-  return r ? lines(r) : [];
+  if (!machine) try { return await fs.readdir(dir); } catch {}
+  const r = await (!machine && window()?.platform === "windows"
+    ? exec("cmd", ["/d", "/c", "dir", "/b", "/a", dir.replace(/\//g, "\\")])
+    : exec("ls", ["-1A", dir], { on: machine })).catch(() => null);
+  return r?.code === 0 ? lines(r) : [];
 }
 
 /** Walks up from `dir` (on `machine`) for docs/agents/issue-tracker.md and reads which tracker
@@ -108,9 +115,8 @@ async function listDir(dir, machine) {
  *  as well, so a Jira/GitHub repo still shows personal wayfinding maps kept outside the team
  *  tracker (the wayfinder skill's own fallback).
  *  At the same root the optional `wayfinder.json` is read: the repo's config for this mod
- *  (`jira: {project, bridge}`, `mtn`, `harness`). A leading `~/` in `mtn` or `jira.bridge`
- *  means the reader's home; a relative `jira.bridge` resolves under the root. Cached per
- *  machine+dir. */
+ *  (`jira: {project, bridge}`, `harness`). A leading `~/` in `jira.bridge` means the reader's
+ *  home; a relative one resolves under the root. Cached per machine+dir. */
 const trackerCache = new Map();
 const expandHome = (p) => typeof p === "string" && p.startsWith("~/") ? `${home()}/${p.slice(2)}` : p;
 async function repoConfig(root, machine) {
@@ -236,45 +242,58 @@ const localBackend = {
 // tasknotes: TaskNotes tasks under TaskNotes/Tasks/, per the tracker repo's issue-tracker.md
 // "Wayfinding operations" section.
 // ---------------------------------------------------------------------------------------------
-const normTags = (tags) => (tags ?? []).map(t => t.replace(/^wayfinder[:\-/]/, "wayfinder/"));
+const normTags = (tags) => (Array.isArray(tags) ? tags : tags ? [tags] : []).map(t => t.replace(/^wayfinder[:\-/]/, "wayfinder/"));
+
+/** Every task note, read straight from the files: `mtn` is slower and often off Herdr's PATH. */
+async function readTasks(root, machine) {
+  const dir = `${root}/TaskNotes/Tasks`;
+  let files;
+  if (machine) {
+    const script = `cd "$1" && for f in *.md; do printf '\\036%s\\n' "$f"; cat "$f"; done`;
+    const r = await exec("sh", ["-c", script, "sh", dir], { on: machine });
+    if (r.code !== 0) throw new Error(r.stderr.trim() || `could not read ${dir}`);
+    files = r.stdout.split("\x1e").slice(1).map(s => { const i = s.indexOf("\n"); return [s.slice(0, i), s.slice(i + 1)]; });
+  } else {
+    const names = (await listDir(dir)).filter(f => f.endsWith(".md"));
+    files = await Promise.all(names.map(async f => [f, (await readTextFile(`${dir}/${f}`)) ?? ""]));
+  }
+  return files.map(([f, text]) => {
+    const { props, body } = parseFrontmatter(text);
+    return { title: f.slice(0, -3), file: `${dir}/${f}`, props: props ?? {}, body, status: normStatus(str(props?.status)) };
+  });
+}
 
 const taskNotesBackend = {
-  listMaps: (root, machine, cfg) => taskNoteMaps(root, machine, cfg, "open", false),
-  listCompletedMaps: (root, machine, cfg) => taskNoteMaps(root, machine, cfg, "done", true),
+  listMaps: (root, machine) => taskNoteMaps(root, machine, false),
+  listCompletedMaps: (root, machine) => taskNoteMaps(root, machine, true),
   async loadTickets(root, map) {
-    const machine = map.machine, mtn = mtnPath(machine, map.cfg);
-    const wheres = [`projects.contains("[[${map.name}]]")`, `wayfinderMap == "[[${map.name}]]"`];
-    const rowLists = await Promise.all(wheres.flatMap(where =>
-      ["open", "in-progress", "done"].map(status =>
-        exec(mtn, ["-p", root, "list", "--where", where, "--status", status, "--json"], { on: machine }).then(r => json(r) ?? []))));
-    // Only tasks actually charted as tickets (a wayfinder/<type> tag): a plain task that
-    // merely shares this PRD's `projects:` link for feature grouping isn't a map node.
-    const rows = [...new Map(rowLists.flat().map(r => [r.path, r])).values()];
-    const loaded = await Promise.all(rows.map(async (row) => {
-      const text = (await readTextFile(`${root}/${row.path}`, { on: machine }).catch(() => null)) ?? "";
-      const { body } = parseFrontmatter(text);
-      const tags = normTags(row.tags);
+    const all = await readTasks(root, map.machine);
+    const byTitle = new Map(all.map(t => [t.title, t]));
+    const rows = all.filter(t => t.title !== map.name && [...links(t.props.wayfinderMap), ...links(t.props.projects)].includes(map.name));
+    const charted = new Set(rows.map(r => r.title));
+    const loaded = rows.map((row) => {
+      const tags = normTags(row.props.tags);
+      const blockers = links(row.props.blockedBy);
       // A real wayfinder/<type> tag picks the icon; a plain project-linked task (no such
       // tag) still shows up — charted as a generic task — but `tagged: false` lets the UI
       // filter down to only the formally-tracked decision/handoff tickets.
       const typeTag = tags.find(t => t.startsWith("wayfinder/") && t !== "wayfinder/map" && t !== "wayfinder/out-of-scope");
       const type = typeTag?.slice("wayfinder/".length) ?? "task";
       const tagged = !!typeTag || tags.includes("wayfinder/out-of-scope");
-      const status = tags.includes("wayfinder/out-of-scope") ? "out-of-scope"
-        : row.status === "done" ? "resolved"
-        : row.status === "in-progress" ? "claimed"
-        : "open";
+      const status = tags.includes("wayfinder/out-of-scope") ? "out-of-scope" : row.status;
       return {
-        name: row.title, file: `${root}/${row.path}`,
-        type, n: 0, status, dateCreated: row.dateCreated ?? "", tagged,
+        name: row.title, file: row.file,
+        type, n: 0, status, dateCreated: str(row.props.dateCreated), tagged,
         // No separate assignee field is kept in practice; a claimed ticket's session is
         // assumed to run in a tab named after the ticket, same as Start names its tab.
-        claimedBy: row.claimedBy || row.title, resolved: row.completedDate ?? "",
-        blockedBy: (row.blockedBy ?? []).map(link).filter(Boolean),
-        question: section(body, "Question"), answer: section(body, "Answer"),
+        claimedBy: str(row.props.claimedBy) || row.title, resolved: str(row.props.completedDate),
+        // Finished blockers outside the map no longer matter; open ones are counted, not drawn.
+        blockedBy: blockers.filter(b => charted.has(b) || !byTitle.has(b)),
+        externalBlockers: blockers.filter(b => !charted.has(b) && byTitle.has(b) && !CLOSED.has(byTitle.get(b).status)).length,
+        question: section(row.body, "Question"), answer: section(row.body, "Answer"),
         errors: [],
       };
-    }));
+    });
     // Map order follows creation order (the skill's "first by dateCreated wins").
     loaded.sort((a, b) => a.dateCreated.localeCompare(b.dateCreated));
     loaded.forEach((t, i) => { t.n = i + 1; });
@@ -302,18 +321,11 @@ async function listPrdMaps(root, machine, done) {
 /** A map is either a TaskNote tagged wayfinder:map/wayfinder/map under TaskNotes/Tasks/
  * (tickets point back via `wayfinderMap:`), or a PRD note under projects/ carrying the
  * same tag (tickets point back via `projects:`). Both forms are read. */
-async function taskNoteMaps(root, machine, cfg, taskStatus, prdDone) {
-  const mtn = mtnPath(machine, cfg);
-  const [colon, slash, prd] = await Promise.all([
-    exec(mtn, ["-p", root, "list", "--tag", "wayfinder:map", "--status", taskStatus, "--json"], { on: machine }).then(r => json(r) ?? []),
-    exec(mtn, ["-p", root, "list", "--tag", "wayfinder/map", "--status", taskStatus, "--json"], { on: machine }).then(r => json(r) ?? []),
-    listPrdMaps(root, machine, prdDone),
-  ]);
-  const names = new Set();
-  const maps = [];
-  for (const row of [...colon, ...slash]) if (!names.has(row.title)) { names.add(row.title); maps.push({ name: row.title }); }
-  for (const name of prd) if (!names.has(name)) { names.add(name); maps.push({ name }); }
-  return maps.sort((a, b) => a.name.localeCompare(b.name));
+async function taskNoteMaps(root, machine, done) {
+  const [tasks, prd] = await Promise.all([readTasks(root, machine), listPrdMaps(root, machine, done)]);
+  const names = new Set(tasks.filter(t => normTags(t.props.tags).includes("wayfinder/map") && CLOSED.has(t.status) === done).map(t => t.title));
+  for (const name of prd) names.add(name);
+  return [...names].sort((a, b) => a.localeCompare(b)).map(name => ({ name }));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -509,7 +521,8 @@ export function launchPrompt(map, ticket) {
   return `/skill:wayfinder ${refs}`;
 }
 
-const NODE_W = 168;
+// Wide enough for CHARS of a monospace interface font, plus the check mark.
+const NODE_W = 206;
 const LINE_H = 15;
 const CHARS = 23;
 
@@ -524,8 +537,8 @@ export function wrap(text) {
     else line = next;
   }
   if (line) lines.push(line);
-  if (lines.length > 3) return [...lines.slice(0, 2), lines.slice(2).join(" ")];
-  return lines;
+  if (lines.length > 3) return [...lines.slice(0, 2), `${lines[2].slice(0, CHARS - 1)}…`];
+  return lines.map(l => l.length > CHARS ? `${l.slice(0, CHARS - 1)}…` : l);
 }
 
 const hash = (s) => { let h = 5381; for (let i = 0; i < s.length; i++) h = (h * 33) ^ s.charCodeAt(i); return (h >>> 0).toString(36); };

@@ -59,6 +59,7 @@
     "ctrl-shift-x": "pane.close",
     "ctrl-shift-z": "pane.zoom",
     "ctrl-shift-l": "mod.open:layout-next",
+    "ctrl-shift-y": "layout.switch:wayfinder",
     "ctrl-shift-g": "mod.open:repo-actions",
     "ctrl-shift-d": { "command": "terminal.open", "args": { "place": "right", "name": "diff review", "argv": ["tuicr", "-w"] } },
     "f2": "tab.rename",
