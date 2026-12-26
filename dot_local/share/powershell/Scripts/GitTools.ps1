@@ -9,13 +9,19 @@
 # Loading it eagerly on every shell start costs that even when no posh-git
 # function is ever called. These shims import it on first real use only.
 #-------------------------------------------------------
-function global:Get-GitStatus {
-  Import-Module posh-git -Global
-  & "posh-git\Get-GitStatus" @args
-}
-function global:Write-VcsStatus {
-  Import-Module posh-git -Global
-  & "posh-git\Write-VcsStatus" @args
+# Skipped once posh-git is loaded: on a profile reload the import is a no-op, so
+# a redefined Write-VcsStatus shim would call itself forever.
+if (-not (Get-Module posh-git)) {
+  function global:Get-GitStatus {
+    Import-Module posh-git -Global -ErrorAction Stop
+    & "posh-git\Get-GitStatus" @args
+  }
+  function global:Write-VcsStatus {
+    Import-Module posh-git -Global -ErrorAction Stop
+    # posh-git defines this as a global function instead of exporting it, so it
+    # replaces this shim and has no module-qualified name.
+    Write-VcsStatus @args
+  }
 }
 #endregion Lazy posh-git load
 
