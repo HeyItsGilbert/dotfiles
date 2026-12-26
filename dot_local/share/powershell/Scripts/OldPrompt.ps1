@@ -25,7 +25,7 @@ if ($Script:IsAdmin) {
   Write-Host "$([char]0x26a1)" -ForegroundColor Black -BackgroundColor Green -NoNewline
   Write-Host "$([char]0xE0B0)$([char]0xE0B1)" -ForegroundColor Green -BackgroundColor DarkBlue -NoNewline
 } else {
-  Write-Host "$([char]0x1f476)" -ForegroundColor Black -BackgroundColor Green -NoNewline
+  Write-Host "$([char]::ConvertFromUtf32(0x1f476))" -ForegroundColor Black -BackgroundColor Green -NoNewline
   Write-Host "$([char]0xE0B0)$([char]0xE0B1)" -ForegroundColor Green -BackgroundColor DarkBlue -NoNewline
 }
 
