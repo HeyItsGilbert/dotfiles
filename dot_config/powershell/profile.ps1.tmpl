@@ -79,7 +79,7 @@ $global:Prompts = @{
   }
   OhMyPosh = {} # Filled in later
   Starship = {} # Filled in later
-  OldPrompt = { . (Convert-Path "$DataHome/powershell/Scripts/OldPrompt") }
+  OldPrompt = { . (Convert-Path "$DataHome/powershell/Scripts/OldPrompt.ps1") }
 }
 
 $Interactive = Convert-Path "$DataHome/powershell/Scripts/Initialize-Profile.ps1"
@@ -135,7 +135,7 @@ if ([Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT -and (Test-Admin
 if (Get-Command 'oh-my-posh' -ErrorAction SilentlyContinue) {
   $global:Prompts.OhMyPosh = $function:prompt
   # Switch-Prompt forces the oh-my-posh render itself (and sets
-  # $global:_ompInitialized) on this first call, avoiding a blank first
+  # $global:_promptPrimed) on this first call, avoiding a blank first
   # prompt without rendering a second time here.
   Switch-Prompt -Prompt 'OhMyPosh'
 } else {
