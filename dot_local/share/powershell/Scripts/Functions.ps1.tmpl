@@ -216,9 +216,11 @@ function Switch-Prompt {
   # module loads. Force that init before shell integration wraps the prompt.
   # Only once per session: forcing it on every Switch-Prompt call pays the
   # full render cost (process spawn + git/status segments) repeatedly.
-  if ($Prompt -eq 'OhMyPosh' -and -not $global:_ompInitialized -and $global:Prompts.OhMyPosh) {
+  # Not $global:_ompInitialized: oh-my-posh's init script skips itself when that
+  # is set, so reloading the profile would save Starship's prompt as OhMyPosh.
+  if ($Prompt -eq 'OhMyPosh' -and -not $global:_promptPrimed -and $global:Prompts.OhMyPosh) {
     $null = & $global:Prompts.OhMyPosh
-    $global:_ompInitialized = $true
+    $global:_promptPrimed = $true
   }
 
   # Shell integration emits terminal-specific escape sequences. Only configure
